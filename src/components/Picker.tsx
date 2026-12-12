@@ -8,7 +8,7 @@ import { Icon } from './Icon'
 export type Choice =
   | { type: 'recipe'; recipe: string }
   | { type: 'source'; building: string; item: string }
-  | { type: 'input'; item: string }
+  | { type: 'input'; item: string; link?: { schema: string; node: string } }
   | { type: 'generator'; building: string; item: string }
   | { type: 'output' }
 
@@ -26,8 +26,11 @@ function Io({ list, lang }: { list: [string, number][]; lang: Lang }) {
   )
 }
 
-export function Picker({ req, settings, lang, onPick, onClose }: {
-  req: PickRequest; settings: GameSettings; lang: Lang; onPick: (c: Choice) => void; onClose: () => void
+/** A Sortie of another schema that can feed an Arrivée */
+export interface LinkOption { schema: string; schemaName: string; node: string; nodeName: string; item: string; left: number }
+
+export function Picker({ req, settings, lang, onPick, onClose, linkOptions = [] }: {
+  req: PickRequest; settings: GameSettings; lang: Lang; onPick: (c: Choice) => void; onClose: () => void; linkOptions?: LinkOption[]
 }) {
   const [q, setQ] = useState('')
   const options = useMemo(() => {
@@ -73,15 +76,29 @@ export function Picker({ req, settings, lang, onPick, onClose }: {
       }
     }
     const item = req.item
+    const linkOpts = (it?: string) => {
+      for (const l of linkOptions) {
+        if (it && l.item !== it) continue
+        out.push({
+          key: 'l' + l.schema + l.node + l.item, section: 'Depuis un autre schéma',
+          choice: { type: 'input', item: l.item, link: { schema: l.schema, node: l.node } },
+          title: `${itemName(l.item, lang)} depuis « ${l.schemaName} » · ${l.nodeName}`, icon: itemIcon(l.item),
+          detail: <span className={'bname ' + (l.left > 1e-4 ? '' : 'bad-text')}>{l.left > 1e-4 ? `${fmt(l.left)}/min encore libres` : 'plus rien de libre'}</span>,
+          search: ('schéma arrivée ' + l.schemaName + ' ' + itemName(l.item, lang)).toLowerCase(),
+        })
+      }
+    }
     if (item && req.dir === 'out') {
       for (const id of recs) if (GAME.recipes[id].in.some(x => x[0] === item)) out.push(recipeOpt(id, 'Machines qui utilisent ' + itemName(item, lang)))
       genOpts(item)
       out.push({ key: 'out', section: 'Sortie', choice: { type: 'output' }, title: 'Sortie (stockage, autre usine, AWESOME Sink)', icon: null, search: 'sortie stockage sink' })
     } else if (item && req.dir === 'in') {
+      linkOpts(item)
       for (const id of recs) if (GAME.recipes[id].out.some(x => x[0] === item)) out.push(recipeOpt(id, 'Machines qui produisent ' + itemName(item, lang)))
       sourceOpts(item)
       out.push({ key: 'in' + item, section: 'Arrivée', choice: { type: 'input', item }, title: `Arrivée de ${itemName(item, lang)} (vient d'ailleurs)`, icon: itemIcon(item), search: 'arrivée import' })
     } else {
+      linkOpts()
       sourceOpts()
       for (const id of recs) out.push(recipeOpt(id, 'Machines'))
       genOpts()
@@ -91,7 +108,7 @@ export function Picker({ req, settings, lang, onPick, onClose }: {
       }
     }
     return req.replace ? out.filter(o => o.choice.type === 'recipe') : out
-  }, [req, settings, lang])
+  }, [req, settings, lang, linkOptions])
 
   const words = q.toLowerCase().split(/\s+/).filter(Boolean)
   const shown = options.filter(o => words.every(w => o.search.includes(w)))

@@ -7,12 +7,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppCtx, type AddRequest, type Ctx } from './ctx'
 import { DEFAULT_SETTINGS, GAME, recipeAvailable, type GameSettings, type Lang } from './data/game'
 import { solve, summarize } from './model/solver'
+import { computeLinks, key, outputName, sourcesFor } from './model/links'
 import { oilLineExample } from './model/examples'
 import type { SEdge, SNode, Schema } from './model/types'
 import { randomId, roomFromUrl, useIdentity, useRoom } from './store/useRoom'
 import { nodeTypes, type FNode } from './components/nodes'
 import { edgeTypes, type FEdge } from './components/FlowEdge'
-import { Picker, type Choice, type PickRequest } from './components/Picker'
+import { Picker, type Choice, type LinkOption, type PickRequest } from './components/Picker'
+import { Overview, OverviewPanel } from './components/Overview'
 import { Inspector } from './components/Inspector'
 import { SettingsModal } from './components/SettingsModal'
 
@@ -49,6 +51,8 @@ function Main() {
   const [clip, setClip] = useState<Clip | null>(() => readClip())
   const [editing, setEditing] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  const [overview, setOverview] = useState(false)
+  const [focus, setFocus] = useState<string | null>(null)
   const rf = useReactFlow()
   const canvasRef = useRef<HTMLDivElement>(null)
 
@@ -84,7 +88,8 @@ function Main() {
   useEffect(() => () => setPresence(me.id, null), []) // eslint-disable-line react-hooks/exhaustive-deps
   const others = Object.entries(state.presence ?? {}).filter(([id]) => id !== me.id)
 
-  const sol = useMemo(() => solve(nodesRec, edgesRec), [nodesRec, edgesRec])
+  const links = useMemo(() => computeLinks(state.schemas ?? {}), [state.schemas])
+  const sol = useMemo(() => (cur && links.sols[cur]) || solve(nodesRec, edgesRec), [links, cur, nodesRec, edgesRec])
   const summary = useMemo(() => summarize(nodesRec, sol), [nodesRec, sol])
   const linked = useMemo(() => {
     const s = new Set<string>()
@@ -176,6 +181,10 @@ function Main() {
   const patchNode = (id: string, p: Partial<SNode>) => {
     const u: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(p)) u[`${base}/nodes/${id}/${k}`] = v === undefined ? null : v
+    const old = nodesRec[id]
+    if (p.item && old?.kind === 'input' && p.item !== old.item) {
+      for (const e of Object.values(edgesRec)) if (e.source === id && e.item !== p.item) u[`${base}/edges/${e.id}`] = null
+    }
     update(u)
   }
   const patchEdge = (id: string, p: Partial<SEdge>) => {
@@ -216,7 +225,19 @@ function Main() {
     switch (choice.type) {
       case 'recipe': n = { id, kind: 'machine', recipe: choice.recipe, mode: 'auto', count: 1, clock: 100, x: pos.x, y: pos.y }; break
       case 'source': n = { id, kind: 'source', building: choice.building, item: choice.item, purity: 'normal', count: 1, clock: 100, x: pos.x, y: pos.y }; break
-      case 'input': n = { id, kind: 'input', item: choice.item, rate: 60, x: pos.x, y: pos.y }; break
+      case 'input': {
+        n = { id, kind: 'input', item: choice.item, rate: 60, x: pos.x, y: pos.y }
+        if (choice.link) {
+          n.link = choice.link
+          // by default, take what the machine behind needs, within what is still free
+          const free = links.outputs[key(choice.link.schema, choice.link.node)]?.find(x => x.item === choice.item)
+          const left = free ? free.got - free.asked : 0
+          const need = from && picker.dir === 'in' ? fullNeed(from, choice.item) : undefined
+          const want = need && need > 0 ? need : left
+          n.rate = Math.max(0, Math.round(Math.min(want, Math.max(left, 0)) * 1000) / 1000)
+        }
+        break
+      }
       case 'generator': n = { id, kind: 'generator', building: choice.building, item: choice.item, mode: 'auto', count: 1, clock: 100, x: pos.x, y: pos.y }; break
       case 'output': n = { id, kind: 'output', label: '', x: pos.x, y: pos.y }; break
     }
@@ -231,6 +252,23 @@ function Main() {
     update(u)
     setPicker(null)
     setSel({ nodes: [id] })
+  }
+
+  /** What a box needs of `item` to run fully: all its machines (fixed count) or what its other inputs allow (auto). */
+  const fullNeed = (n: SNode, item: string): number | undefined => {
+    if (n.kind !== 'machine' || !n.recipe) return undefined
+    const rec = GAME.recipes[n.recipe]
+    const per = rec?.in.find(x => x[0] === item)?.[1]
+    if (!rec || !per) return undefined
+    if (n.mode === 'manual') return per * Math.max(0, n.count ?? 1) * Math.max(0, n.clock ?? 100) / 100
+    const r = sol.nodes[n.id]
+    let f = Infinity
+    for (const [it, p] of rec.in) {
+      if (it === item || p <= 0) continue
+      const got = r?.ins.find(i => i.item === it)?.got ?? 0
+      if (got > 0) f = Math.min(f, got / p)
+    }
+    return isFinite(f) ? f * per : undefined
   }
 
   // ---- schemas
@@ -254,7 +292,9 @@ function Main() {
     setCur(id)
   }
   const del = (s: Schema) => {
-    if (!confirm(`Supprimer « ${s.name} » pour toi et ton ami ?`)) return
+    const fed = [...new Set(links.flows.filter(f => f.from === s.id && f.to !== s.id).map(f => state.schemas?.[f.to]?.name).filter(Boolean))]
+    const warn = fed.length ? `\n\nAttention : ${fed.join(', ')} ${fed.length > 1 ? 'prennent' : 'prend'} des produits dans ce schéma. Leurs arrivées afficheront « lien cassé ».` : ''
+    if (!confirm(`Supprimer « ${s.name} » pour toi et ton ami ?${warn}`)) return
     update({ ['schemas/' + s.id]: null })
     if (cur === s.id) setCur(schemas.find(x => x.id !== s.id)?.id ?? null)
   }
@@ -301,7 +341,7 @@ function Main() {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement
       if (t.closest('input, textarea, select, [contenteditable]')) return
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || overview) return
       const k = e.key.toLowerCase()
       if (k === 'c' && selIds.length) { e.preventDefault(); copySelection() }
       if (k === 'v') { e.preventDefault(); paste() }
@@ -310,7 +350,7 @@ function Main() {
     window.addEventListener('keydown', onKey)
     window.addEventListener('storage', onStorage)
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('storage', onStorage) }
-  }, [selIds, copySelection, paste])
+  }, [selIds, copySelection, paste, overview])
 
   const loadExample = () => {
     if (!cur) return
@@ -322,6 +362,34 @@ function Main() {
     setTimeout(() => rf.fitView({ padding: 0.15 }), 150)
   }
 
+  const goTo = useCallback((schema: string, node?: string) => {
+    if (!state.schemas?.[schema]) return
+    setOverview(false)
+    setCur(schema)
+    setFocus(node ?? null)
+  }, [state.schemas])
+  // centre the view on the box we came for, once the schema is drawn
+  useEffect(() => {
+    if (!focus || !rfNodes.some(n => n.id === focus)) return
+    const t = setTimeout(() => {
+      rf.fitView({ nodes: [{ id: focus }], maxZoom: 1, padding: 0.6, duration: 300 })
+      setRfNodes(ns => ns.map(n => ({ ...n, selected: n.id === focus })))
+      setSel({ nodes: [focus] })
+      setFocus(null)
+    }, 350)
+    return () => clearTimeout(t)
+  }, [focus, rfNodes, rf])
+
+  const moveInOverview = useCallback((id: string, x: number, y: number) => {
+    update({ [`schemas/${id}/ox`]: x, [`schemas/${id}/oy`]: y })
+  }, [update])
+
+  const linkOptions = useMemo<LinkOption[]>(() => sourcesFor(links, state.schemas ?? {}, undefined, cur).map(l => ({
+    ...l,
+    schemaName: state.schemas?.[l.schema]?.name ?? '?',
+    nodeName: outputName(state.schemas?.[l.schema]?.nodes?.[l.node], state.schemas?.[l.schema]),
+  })), [links, state.schemas, cur])
+
   const share = async () => {
     try { await navigator.clipboard.writeText(location.href); setCopied(true); setTimeout(() => setCopied(false), 2000) }
     catch { prompt('Copie ce lien et envoie-le à ton ami :', location.href) }
@@ -330,7 +398,7 @@ function Main() {
   // drop alternate recipes that are no longer ticked: show a warning on the box
   const unavailable = Object.values(nodesRec).filter(n => n.kind === 'machine' && n.recipe && !recipeAvailable(n.recipe, settings)).length
 
-  const ctx: Ctx = { lang, settings, sol, nodes: nodesRec, linked, requestAdd }
+  const ctx: Ctx = { lang, settings, sol, nodes: nodesRec, linked, requestAdd, cur, schemas: state.schemas ?? {}, links, goTo }
   const selNode = selIds.length === 1 ? nodesRec[selIds[0]] : undefined
   const selEdge = sel.edge ? edgesRec[sel.edge] : undefined
 
@@ -367,11 +435,14 @@ function Main() {
             <h2>Schémas</h2>
             <button className="small" onClick={newSchema}>+ Nouveau</button>
           </div>
+          <button className={'wide ov-btn ' + (overview ? 'on' : '')} onClick={() => setOverview(o => !o)}>
+            {overview ? '← Retour au schéma' : `Vue d'ensemble${links.flows.length ? ` · ${links.flows.length} lien${links.flows.length > 1 ? 's' : ''}` : ''}`}
+          </button>
           <ul className="schemas">
             {schemas.map(s => {
               const here = others.filter(([, p]) => p.schema === s.id)
               return (
-                <li key={s.id} className={s.id === cur ? 'on' : ''} onClick={() => setCur(s.id)}>
+                <li key={s.id} className={s.id === cur && !overview ? 'on' : ''} onClick={() => { setCur(s.id); setOverview(false) }}>
                   {editing === s.id ? (
                     <input autoFocus defaultValue={s.name} onBlur={e => { update({ [`schemas/${s.id}/name`]: e.target.value || 'Sans nom' }); setEditing(null) }}
                       onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
@@ -388,20 +459,25 @@ function Main() {
               )
             })}
           </ul>
-          <button className="primary wide" onClick={() => setPicker({})} disabled={!cur}>+ Ajouter une case</button>
+          <button className="primary wide" onClick={() => setPicker({})} disabled={!cur || overview}>+ Ajouter une case</button>
           {clip && clip.nodes.length > 0 && (
             <button className="wide" onClick={paste} title="Ctrl+V">Coller {clip.nodes.length} case{clip.nodes.length > 1 ? 's' : ''}</button>
           )}
           <p className="hint">Commence par une ressource (ex. pétrole · extracteur de pétrole), puis utilise les « + » sur les cases pour enchaîner les machines.</p>
           <p className="hint">Tirer d'une sortie vers une entrée crée aussi un lien. Suppr efface la case ou le lien sélectionné.</p>
+          <p className="hint">Pour prendre un produit fabriqué dans un autre schéma : ajoute une Arrivée et choisis « D'un autre schéma ».</p>
           <p className="hint">Ctrl+C / Ctrl+V copie et colle des cases, aussi d'un schéma à l'autre. Maj+clic ou Maj+glisser pour en sélectionner plusieurs.</p>
           {error && <p className="bad-text">Connexion à la base refusée : {error}</p>}
           <p className="credits">{GAME.source}</p>
         </aside>
 
         <main className="canvas" ref={canvasRef}>
-          {unavailable > 0 && <div className="banner">{unavailable} case(s) utilisent une recette non débloquée avec les réglages actuels.</div>}
-          {cur && (
+          {overview && (
+            <Overview lang={lang} schemas={schemas} byId={state.schemas ?? {}} links={links}
+              open={id => goTo(id)} move={moveInOverview} />
+          )}
+          {!overview && unavailable > 0 && <div className="banner">{unavailable} case(s) utilisent une recette non débloquée avec les réglages actuels.</div>}
+          {cur && !overview && (
             <ReactFlow
               key={cur}
               nodes={rfNodes}
@@ -427,7 +503,7 @@ function Main() {
               <MiniMap pannable zoomable nodeColor="#fa9549" maskColor="rgba(10,12,15,0.7)" />
             </ReactFlow>
           )}
-          {cur && Object.keys(nodesRec).length === 0 && (
+          {cur && !overview && Object.keys(nodesRec).length === 0 && (
             <div className="empty-state">
               <p>Schéma vide.</p>
               <button className="primary" onClick={() => setPicker({})}>+ Ajouter une ressource ou une machine</button>
@@ -437,7 +513,7 @@ function Main() {
         </main>
 
         <aside className="right">
-          <Inspector lang={lang} settings={settings} sol={sol} summary={summary} node={selNode} edge={selEdge}
+          {overview ? <OverviewPanel lang={lang} schemas={state.schemas ?? {}} links={links} open={goTo} /> : <Inspector lang={lang} settings={settings} sol={sol} summary={summary} node={selNode} edge={selEdge}
             patchNode={patchNode} patchEdge={patchEdge}
             multi={selIds.length > 1 ? selIds.length : 0}
             copy={copySelection}
@@ -446,10 +522,10 @@ function Main() {
               const n = nodesRec[id]
               const main = n.recipe ? GAME.recipes[n.recipe].out[0][0] : undefined
               setPicker({ item: main, dir: 'in', replace: id })
-            }} />
+            }} />}
         </aside>
 
-        {picker && <Picker req={picker} settings={settings} lang={lang} onPick={onPick} onClose={() => setPicker(null)} />}
+        {picker && <Picker req={picker} settings={settings} lang={lang} onPick={onPick} onClose={() => setPicker(null)} linkOptions={linkOptions} />}
         {showSettings && <SettingsModal settings={settings} lang={lang} onChange={(p, v) => update({ [p]: v })} onClose={() => setShowSettings(false)} />}
       </div>
     </AppCtx.Provider>

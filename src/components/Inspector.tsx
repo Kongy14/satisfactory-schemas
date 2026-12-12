@@ -5,6 +5,9 @@ import {
 import type { SEdge, SNode } from '../model/types'
 import { shortages, type Solution, type Summary } from '../model/solver'
 import { Icon } from './Icon'
+import { useApp } from '../ctx'
+import { key, outputName, sourcesFor } from '../model/links'
+import { useState } from 'react'
 
 interface Props {
   lang: Lang
@@ -178,17 +181,12 @@ export function Inspector(p: Props) {
           <p className="hint">250 % = 3 éclats de surcadençage par machine.</p>
         </>
       )}
-      {n.kind === 'input' && (
-        <>
-          <h3><Icon src={itemIcon(n.item!)} label="" size={30} /> Arrivée de {itemName(n.item!, lang)}</h3>
-          <label className="field"><span>Nom</span><input value={n.label ?? ''} placeholder="ex. train depuis la base" onChange={ev => patch({ label: ev.target.value })} /></label>
-          <Num label="Débit" value={n.rate} onChange={v => patch({ rate: v })} suffix="/min" />
-        </>
-      )}
+      {n.kind === 'input' && <InputFields key={n.id} n={n} patch={patch} />}
       {n.kind === 'output' && (
         <>
           <h3>Sortie</h3>
           <label className="field"><span>Nom</span><input value={n.label ?? ''} placeholder="ex. stockage central" onChange={ev => patch({ label: ev.target.value })} /></label>
+          <p className="hint">Un autre schéma peut se servir ici : ajoute-y une Arrivée et choisis « D'un autre schéma ». Donne un nom à la sortie pour la retrouver facilement.</p>
         </>
       )}
       {r && (n.kind === 'machine' || n.kind === 'generator') && (
@@ -207,5 +205,95 @@ export function Inspector(p: Props) {
         <button className="danger" onClick={p.remove}>Supprimer cette case</button>
       </div>
     </div>
+  )
+}
+
+function InputFields({ n, patch }: { n: SNode; patch: (p: Partial<SNode>) => void }) {
+  const { lang, cur, schemas, links, goTo } = useApp()
+  const [want, setWant] = useState(!!n.link)
+  const linked = !!n.link || want
+  const others = Object.values(schemas).filter(s => s.id !== cur)
+    .sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt))
+  const outsOf = (sid: string) => Object.values(schemas[sid]?.nodes ?? {}).filter(x => x.kind === 'output').sort((a, b) => a.y - b.y || a.x - b.x)
+
+  const pickSchema = (sid: string) => {
+    const outs = outsOf(sid)
+    const withItem = outs.find(o => links.outputs[key(sid, o.id)]?.some(x => x.item === n.item))
+    const o = withItem ?? outs[0]
+    patch({ link: o ? { schema: sid, node: o.id } : { schema: sid, node: '' } })
+  }
+  const toLinked = () => {
+    setWant(true)
+    if (n.link) return
+    const best = sourcesFor(links, schemas, n.item, cur).sort((a, b) => b.left - a.left)[0]
+    if (best) patch({ link: { schema: best.schema, node: best.node } })
+    else if (others[0]) pickSchema(others[0].id)
+  }
+
+  const link = n.link
+  const items = link ? (links.outputs[key(link.schema, link.node)] ?? []) : []
+  const here = items.find(x => x.item === n.item)
+  const st = link && cur ? links.inputs[key(cur, n.id)] : undefined
+  const mine = Math.max(0, n.rate ?? 0)
+  const takenByOthers = here ? here.asked - mine : 0
+  const free = here ? here.got - takenByOthers : 0
+
+  return (
+    <>
+      <h3><Icon src={itemIcon(n.item!)} label="" size={30} /> Arrivée de {itemName(n.item!, lang)}</h3>
+      <div className="seg">
+        <button className={!linked ? 'on' : ''} onClick={() => { setWant(false); patch({ link: null }) }}>D'ailleurs</button>
+        <button className={linked ? 'on' : ''} onClick={toLinked}>D'un autre schéma</button>
+      </div>
+      {linked && others.length === 0 && <p className="hint">Crée d'abord un autre schéma avec une Sortie.</p>}
+      {linked && others.length > 0 && (
+        <>
+          <label className="field"><span>Schéma source</span>
+            <select value={link?.schema ?? ''} onChange={ev => pickSchema(ev.target.value)}>
+              {!link && <option value="">Choisir…</option>}
+              {others.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+              {link && !schemas[link.schema] && <option value={link.schema}>(schéma supprimé)</option>}
+            </select>
+          </label>
+          {link && schemas[link.schema] && (
+            outsOf(link.schema).length === 0
+              ? <p className="bad-text">« {schemas[link.schema].name} » n'a pas de Sortie. Ajoutes-en une au bout de la ligne qui produit.</p>
+              : <label className="field"><span>Sortie</span>
+                <select value={link.node} onChange={ev => patch({ link: { schema: link.schema, node: ev.target.value } })}>
+                  {!outsOf(link.schema).some(o => o.id === link.node) && <option value={link.node}>(sortie supprimée)</option>}
+                  {outsOf(link.schema).map(o => <option key={o.id} value={o.id}>{outputName(o, schemas[link.schema])}</option>)}
+                </select>
+              </label>
+          )}
+          {link && items.length > 0 && (
+            <label className="field"><span>Produit</span>
+              <select value={n.item} onChange={ev => patch({ item: ev.target.value })}>
+                {!items.some(x => x.item === n.item) && <option value={n.item}>{itemName(n.item!, lang)} (n'arrive pas à cette sortie)</option>}
+                {items.map(x => <option key={x.item} value={x.item}>{itemName(x.item, lang)} · {fmt(x.got)}/min</option>)}
+              </select>
+            </label>
+          )}
+          <Num label="Débit voulu" value={n.rate} onChange={v => patch({ rate: v })} suffix="/min" />
+          {link && here && (
+            <div className="facts">
+              <div><span>Produit à cette sortie</span><strong>{fmt(here.got)}/min</strong></div>
+              {takenByOthers > 1e-4 && <div><span>Déjà pris par d'autres schémas</span><strong>{fmt(takenByOthers)}/min</strong></div>}
+              <div className={free - mine < -1e-4 ? 'neg' : ''}><span>Encore libre pour toi</span><strong>{fmt(Math.max(0, free))}/min</strong></div>
+            </div>
+          )}
+          {st?.kind === 'short' && <p className="bad-text">Tu demandes plus que ce qui reste. Baisse le débit ou augmente la production dans « {schemas[link!.schema]?.name} ».</p>}
+          {st?.kind === 'broken' && <p className="bad-text">Lien cassé : choisis une autre source ou repasse en « D'ailleurs ».</p>}
+          <div className="btns">
+            {link && here && free > 1e-4 && Math.abs(free - mine) > 1e-4 && (
+              <button onClick={() => patch({ rate: Math.round(free * 1000) / 1000 })}>Prendre tout ce qui reste ({fmt(free)}/min)</button>
+            )}
+            {link && schemas[link.schema] && <button onClick={() => goTo(link.schema, link.node)}>Ouvrir « {schemas[link.schema].name} » ↗</button>}
+          </div>
+          <p className="hint">Chaque schéma est calculé séparément : le débit voulu est ce que ce schéma reçoit. La Sortie source affiche qui se sert chez elle et passe en rouge si elle ne suffit pas.</p>
+        </>
+      )}
+      <label className="field"><span>Nom</span><input value={n.label ?? ''} placeholder={linked ? 'facultatif' : 'ex. train depuis la base'} onChange={ev => patch({ label: ev.target.value })} /></label>
+      {!linked && <Num label="Débit" value={n.rate} onChange={v => patch({ rate: v })} suffix="/min" />}
+    </>
   )
 }

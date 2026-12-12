@@ -19,6 +19,14 @@ Site : https://kongy14.github.io/satisfactory-schemas/
 - **Flèches** : débit réel et tapis ou tuyau nécessaire (rouge si ça dépasse ce qui est débloqué).
   Cliquer sur une flèche permet de fixer son débit, sinon le produit est partagé selon ce que chaque machine peut consommer.
 - **Copier / coller** : Ctrl+C / Ctrl+V (Cmd sur Mac) sur une ou plusieurs cases (Maj+clic ou Maj+glisser pour en sélectionner plusieurs). Les liens entre elles suivent, et on peut coller dans un autre schéma.
+- **Relier des schémas** : faire par exemple un schéma Cuivre, Fer et Pétrole séparés, puis prendre dans l'un ce que fabrique l'autre.
+  Dans le schéma Cuivre, mettre une **Sortie** au bout de la ligne (et lui donner un nom). Dans le schéma Pétrole, ajouter une **Arrivée**
+  et choisir « D'un autre schéma » : schéma, sortie, produit et débit voulu. Le « + » à gauche d'une machine propose aussi directement
+  les sorties des autres schémas qui fabriquent ce produit. La Sortie source affiche qui se sert chez elle et ce qui reste ; tout passe
+  en rouge si on demande plus que ce qui est produit, et l'Arrivée affiche « lien cassé » si la source est supprimée.
+  Chaque schéma reste calculé séparément : le débit voulu est fixé à la main.
+- **Vue d'ensemble** (en haut de la liste des schémas) : une case par schéma avec ce qui entre et sort, des flèches pour les produits
+  qui passent d'un schéma à l'autre, et le bilan électrique de toute la partie. Les cases se déplacent, la disposition est partagée.
 - **Exemple** : dans un schéma vide, « Charger l'exemple » pose une ligne de pétrole complète.
 - **Inviter mon ami** copie le lien de la partie. Tout ce qui est fait se synchronise en direct.
 

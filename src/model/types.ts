@@ -22,6 +22,8 @@ export interface SNode {
   rate?: number
   label?: string
   note?: string
+  /** input only: takes its product from a Sortie of another schema */
+  link?: { schema: string; node: string } | null
 }
 
 export interface SEdge {
@@ -38,6 +40,9 @@ export interface Schema {
   name: string
   createdAt: number
   order?: number
+  /** position of the schema in the overview */
+  ox?: number
+  oy?: number
   nodes?: Record<string, SNode>
   edges?: Record<string, SEdge>
 }

@@ -6,6 +6,7 @@ import {
 import { useApp } from '../ctx'
 import type { SNode } from '../model/types'
 import { shortages, type NodeResult } from '../model/solver'
+import { key, outputName } from '../model/links'
 import { Icon } from './Icon'
 
 export type FNode = Node<{ id: string }>
@@ -112,13 +113,31 @@ export const SourceNode = memo(function SourceNode({ data, selected }: NodeProps
 })
 
 export const InputNode = memo(function InputNode({ data, selected }: NodeProps<FNode>) {
-  const { lang, nodes, sol } = useApp()
+  const { lang, nodes, sol, cur, schemas, links, goTo } = useApp()
   const n = nodes[data.id]
   const r = sol.nodes[data.id]
   if (!n || !r || !n.item) return null
+  const link = n.link
+  const st = link && cur ? links.inputs[key(cur, n.id)] : undefined
+  const src = link ? schemas[link.schema] : undefined
+  const sub = link
+    ? `${itemName(n.item, lang)} depuis ${src?.name ?? 'un schéma supprimé'}`
+    : `${itemName(n.item, lang)} venant d'ailleurs`
   return (
-    <div className={'node ' + (selected ? 'sel' : '')}>
-      <Header kind="input" icon={itemIcon(n.item)} title={n.label || 'Arrivée'} sub={`${itemName(n.item, lang)} venant d'ailleurs`} />
+    <div className={'node ' + (selected ? 'sel' : '') + (link ? ' linked' : '')}>
+      <Header kind="input" icon={itemIcon(n.item)} title={n.label || (link && src ? `Arrivée de ${src.name}` : 'Arrivée')} sub={sub} />
+      {link && st && (
+        <div className={'link-bar ' + st.kind}>
+          {st.kind === 'broken'
+            ? <span>Lien cassé : {st.why === 'schema' ? 'le schéma source a été supprimé' : 'la sortie source a été supprimée'}</span>
+            : <>
+              <span>{st.kind === 'short'
+                ? `La sortie ne suffit pas : ${fmt(st.asked)} demandés pour ${fmt(st.available)} produits`
+                : `${outputName(src?.nodes?.[link.node], src)} · ${fmt(st.available - st.asked)}/min encore libres`}</span>
+              <button className="ghost small nodrag" title="Ouvrir le schéma source" onClick={e => { e.stopPropagation(); goTo(link.schema, link.node) }}>Ouvrir ↗</button>
+            </>}
+        </div>
+      )}
       <div className="ports single">{r.outs.map(o => <OutRow key={o.item} n={n} {...o} />)}</div>
       {n.note && <div className="node-note">{n.note}</div>}
     </div>
@@ -143,23 +162,45 @@ export const GeneratorNode = memo(function GeneratorNode({ data, selected }: Nod
 })
 
 export const OutputNode = memo(function OutputNode({ data, selected }: NodeProps<FNode>) {
-  const { lang, nodes, sol } = useApp()
+  const { lang, nodes, sol, cur, schemas, links, goTo } = useApp()
   const n = nodes[data.id]
   const r = sol.nodes[data.id]
   if (!n || !r) return null
+  const shared = cur ? links.outputs[key(cur, n.id)] ?? [] : []
+  const extra = shared.filter(o => o.consumers.length && !r.ins.some(i => i.item === o.item))
+  const rows = [...r.ins.map(i => ({ item: i.item, got: i.got })), ...extra.map(o => ({ item: o.item, got: 0 }))]
   return (
     <div className={'node out-node ' + (selected ? 'sel' : '')}>
       <Header kind="output" icon={null} title={n.label || 'Sortie'} sub="Stockage, autre usine ou AWESOME Sink" />
       <div className="ports single">
         <Handle type="target" position={Position.Left} id="in:any" className="h-any" />
-        {r.ins.length === 0 && <div className="row empty">Relie ici ce qui part de l'usine</div>}
-        {r.ins.map(i => (
-          <div key={i.item} className="row in">
-            <Icon src={itemIcon(i.item)} label={itemName(i.item, lang)} size={22} />
-            <span className="row-name">{itemName(i.item, lang)}</span>
-            <span className="row-rate">{fmt(i.got)}<small>/min</small></span>
-          </div>
-        ))}
+        {rows.length === 0 && <div className="row empty">Relie ici ce qui part de l'usine</div>}
+        {rows.map(i => {
+          const o = shared.find(x => x.item === i.item)
+          const left = o ? i.got - o.asked : 0
+          const short = !!o && o.consumers.length > 0 && left < -1e-4
+          return (
+            <div key={i.item} className="out-item">
+              <div className={'row in ' + (short ? 'bad' : '')}>
+                <Icon src={itemIcon(i.item)} label={itemName(i.item, lang)} size={22} />
+                <span className="row-name">{itemName(i.item, lang)}</span>
+                <span className="row-rate">{fmt(i.got)}<small>/min</small></span>
+              </div>
+              {o && o.consumers.length > 0 && (
+                <div className="consumers">
+                  {o.consumers.map(c => (
+                    <button key={c.schema + c.node} className="consumer nodrag" title="Ouvrir ce schéma" onClick={e => { e.stopPropagation(); goTo(c.schema, c.node) }}>
+                      <span>→ {schemas[c.schema]?.name ?? '?'}</span><strong>{fmt(c.rate)}/min</strong>
+                    </button>
+                  ))}
+                  <div className={'consumer total ' + (short ? 'bad' : '')}>
+                    <span>{short ? 'Manque' : 'Reste'}</span><strong>{fmt(Math.abs(left))}/min</strong>
+                  </div>
+                </div>
+              )}
+            </div>
+          )
+        })}
       </div>
       {n.note && <div className="node-note">{n.note}</div>}
     </div>
