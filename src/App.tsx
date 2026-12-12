@@ -1,0 +1,374 @@
+import {
+  Background, Controls, MiniMap, ReactFlow, ReactFlowProvider,
+  useReactFlow, type Connection, type EdgeChangeset, type NodeChangeset,
+} from '@xyflow/react'
+import '@xyflow/react/dist/style.css'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AppCtx, type AddRequest, type Ctx } from './ctx'
+import { DEFAULT_SETTINGS, GAME, recipeAvailable, type GameSettings, type Lang } from './data/game'
+import { solve, summarize } from './model/solver'
+import type { SEdge, SNode, Schema } from './model/types'
+import { randomId, roomFromUrl, useIdentity, useRoom } from './store/useRoom'
+import { nodeTypes, type FNode } from './components/nodes'
+import { edgeTypes, type FEdge } from './components/FlowEdge'
+import { Picker, type Choice, type PickRequest } from './components/Picker'
+import { Inspector } from './components/Inspector'
+import { SettingsModal } from './components/SettingsModal'
+
+const ROOM = roomFromUrl()
+
+function normSettings(s?: Partial<GameSettings>): GameSettings {
+  return { tier: s?.tier ?? DEFAULT_SETTINGS.tier, alts: s?.alts ?? {}, mam: s?.mam ?? {} }
+}
+
+export default function App() {
+  return (
+    <ReactFlowProvider>
+      <Main />
+    </ReactFlowProvider>
+  )
+}
+
+function Main() {
+  const me = useIdentity()
+  const { state, loaded, online, error, update, setPresence } = useRoom(ROOM)
+  const [lang, setLang] = useState<Lang>(() => (localStorage.getItem('lang') as Lang) || 'fr')
+  const [cur, setCur] = useState<string | null>(() => localStorage.getItem('cur:' + ROOM))
+  const [picker, setPicker] = useState<PickRequest | null>(null)
+  const [showSettings, setShowSettings] = useState(false)
+  const [sel, setSel] = useState<{ node?: string; edge?: string }>({})
+  const [editing, setEditing] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+  const rf = useReactFlow()
+  const canvasRef = useRef<HTMLDivElement>(null)
+
+  const settings = normSettings(state.settings)
+  const schemas = useMemo(() => Object.values(state.schemas ?? {})
+    .sort((a, b) => (a.order ?? a.createdAt) - (b.order ?? b.createdAt)), [state.schemas])
+  const schema: Schema | undefined = cur ? state.schemas?.[cur] : undefined
+  const nodesRec = useMemo(() => schema?.nodes ?? {}, [schema])
+  const edgesRec = useMemo(() => schema?.edges ?? {}, [schema])
+
+  // first visit: shared settings and a first schema
+  useEffect(() => {
+    if (!loaded) return
+    if (!state.settings) update({ settings: DEFAULT_SETTINGS })
+    if (!schemas.length) {
+      const id = randomId(8)
+      update({ ['schemas/' + id]: { id, name: 'Mon premier schéma', createdAt: Date.now() } })
+      setCur(id)
+    } else if (!cur || !state.schemas?.[cur]) {
+      setCur(schemas[0].id)
+    }
+  }, [loaded, schemas.length]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => { if (cur) localStorage.setItem('cur:' + ROOM, cur); setSel({}) }, [cur])
+  useEffect(() => { localStorage.setItem('lang', lang) }, [lang])
+
+  // presence
+  useEffect(() => {
+    if (!me.name) return
+    setPresence(me.id, { name: me.name, color: me.color, schema: cur ?? undefined, ts: Date.now() })
+  }, [me.name, me.color, cur]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => setPresence(me.id, null), []) // eslint-disable-line react-hooks/exhaustive-deps
+  const others = Object.entries(state.presence ?? {}).filter(([id]) => id !== me.id)
+
+  const sol = useMemo(() => solve(nodesRec, edgesRec), [nodesRec, edgesRec])
+  const summary = useMemo(() => summarize(nodesRec, sol), [nodesRec, sol])
+  const linked = useMemo(() => {
+    const s = new Set<string>()
+    for (const e of Object.values(edgesRec)) { s.add(`${e.source}:${e.item}:out`); s.add(`${e.target}:${e.item}:in`) }
+    return s
+  }, [edgesRec])
+
+  const base = cur ? `schemas/${cur}` : ''
+
+  // ---- React Flow state (keeps measured sizes and selection locally)
+  const [rfNodes, setRfNodes] = useState<FNode[]>([])
+  const [rfEdges, setRfEdges] = useState<FEdge[]>([])
+  useEffect(() => {
+    setRfNodes(prev => {
+      const old = new Map(prev.map(n => [n.id, n]))
+      return Object.values(nodesRec).map(n => {
+        const o = old.get(n.id)
+        const position = o?.dragging ? o.position : { x: n.x, y: n.y }
+        return { ...(o ?? {}), id: n.id, type: 'n_' + n.kind, position, data: { id: n.id } } as FNode
+      })
+    })
+  }, [nodesRec])
+  useEffect(() => {
+    setRfEdges(prev => {
+      const old = new Map(prev.map(e => [e.id, e]))
+      return Object.values(edgesRec).map(e => ({
+        ...(old.get(e.id) ?? {}), id: e.id, source: e.source, target: e.target, type: 'flow',
+        sourceHandle: 'out:' + e.item,
+        targetHandle: nodesRec[e.target]?.kind === 'output' ? 'in:any' : 'in:' + e.item,
+        data: { item: e.item, fixed: e.fixed ?? null },
+      }) as FEdge)
+    })
+  }, [edgesRec, nodesRec])
+
+  const removeNodes = useCallback((ids: string[]) => {
+    const u: Record<string, unknown> = {}
+    for (const id of ids) u[`${base}/nodes/${id}`] = null
+    for (const e of Object.values(edgesRec)) if (ids.includes(e.source) || ids.includes(e.target)) u[`${base}/edges/${e.id}`] = null
+    update(u)
+    setSel({})
+  }, [base, edgesRec, update])
+  const removeEdges = useCallback((ids: string[]) => {
+    const u: Record<string, unknown> = {}
+    for (const id of ids) u[`${base}/edges/${id}`] = null
+    update(u)
+    setSel({})
+  }, [base, update])
+
+  const onNodesChange = useCallback((cs: NodeChangeset<FNode>) => {
+    setRfNodes(ns => cs.applyTo(ns))
+    const changes = cs.toArray()
+    const u: Record<string, unknown> = {}
+    for (const c of changes) {
+      if (c.type === 'position' && c.position) {
+        u[`${base}/nodes/${c.id}/x`] = Math.round(c.position.x)
+        u[`${base}/nodes/${c.id}/y`] = Math.round(c.position.y)
+      }
+    }
+    if (Object.keys(u).length) update(u)
+    const removed = changes.filter(c => c.type === 'remove').map(c => c.id)
+    if (removed.length) removeNodes(removed)
+  }, [base, update, removeNodes])
+
+  const onEdgesChange = useCallback((cs: EdgeChangeset<FEdge>) => {
+    setRfEdges(es => cs.applyTo(es))
+    const changes = cs.toArray()
+    const removed = changes.filter(c => c.type === 'remove').map(c => c.id)
+    if (removed.length) removeEdges(removed)
+  }, [removeEdges])
+
+  const itemOf = (c: Connection | FEdge) => {
+    const sh = c.sourceHandle ?? ''
+    const th = c.targetHandle ?? ''
+    if (!sh.startsWith('out:') || !th.startsWith('in:')) return null
+    const item = sh.slice(4)
+    const t = th.slice(3)
+    return t === 'any' || t === item ? item : null
+  }
+  const isValidConnection = useCallback((c: Connection | FEdge) => c.source !== c.target && itemOf(c) !== null, [])
+  const onConnect = useCallback((c: Connection) => {
+    const item = itemOf(c)
+    if (!item || !cur) return
+    const dup = Object.values(edgesRec).some(e => e.source === c.source && e.target === c.target && e.item === item)
+    if (dup) return
+    const id = randomId(8)
+    update({ [`${base}/edges/${id}`]: { id, source: c.source, target: c.target, item } satisfies SEdge })
+  }, [base, cur, edgesRec, update])
+
+  const patchNode = (id: string, p: Partial<SNode>) => {
+    const u: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(p)) u[`${base}/nodes/${id}/${k}`] = v === undefined ? null : v
+    update(u)
+  }
+  const patchEdge = (id: string, p: Partial<SEdge>) => {
+    const u: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(p)) u[`${base}/edges/${id}/${k}`] = v === undefined ? null : v
+    update(u)
+  }
+
+  // ---- adding boxes
+  const requestAdd = useCallback((r: AddRequest) => setPicker(r), [])
+  const centerPos = () => {
+    const box = canvasRef.current?.getBoundingClientRect()
+    if (!box) return { x: 0, y: 0 }
+    return rf.screenToFlowPosition({ x: box.left + box.width / 2 - 150, y: box.top + box.height / 2 - 80 })
+  }
+  const onPick = (choice: Choice) => {
+    if (!cur || !picker) return
+    if (picker.replace && choice.type === 'recipe') {
+      const id = picker.replace
+      const rec = GAME.recipes[choice.recipe]
+      const u: Record<string, unknown> = { [`${base}/nodes/${id}/recipe`]: choice.recipe }
+      for (const e of Object.values(edgesRec)) {
+        if (e.target === id && !rec.in.some(x => x[0] === e.item)) u[`${base}/edges/${e.id}`] = null
+        if (e.source === id && !rec.out.some(x => x[0] === e.item)) u[`${base}/edges/${e.id}`] = null
+      }
+      update(u)
+      setPicker(null)
+      return
+    }
+    const id = randomId(8)
+    let pos = centerPos()
+    const from = picker.from ? nodesRec[picker.from] : undefined
+    if (from) {
+      const siblings = Object.values(edgesRec).filter(e => picker.dir === 'out' ? e.source === from.id : e.target === from.id).length
+      pos = { x: from.x + (picker.dir === 'out' ? 540 : -540), y: from.y + siblings * 140 }
+    }
+    let n: SNode
+    switch (choice.type) {
+      case 'recipe': n = { id, kind: 'machine', recipe: choice.recipe, mode: 'auto', count: 1, clock: 100, x: pos.x, y: pos.y }; break
+      case 'source': n = { id, kind: 'source', building: choice.building, item: choice.item, purity: 'normal', count: 1, clock: 100, x: pos.x, y: pos.y }; break
+      case 'input': n = { id, kind: 'input', item: choice.item, rate: 60, x: pos.x, y: pos.y }; break
+      case 'generator': n = { id, kind: 'generator', building: choice.building, item: choice.item, mode: 'auto', count: 1, clock: 100, x: pos.x, y: pos.y }; break
+      case 'output': n = { id, kind: 'output', label: '', x: pos.x, y: pos.y }; break
+    }
+    const u: Record<string, unknown> = { [`${base}/nodes/${id}`]: n }
+    if (from && picker.item) {
+      const eid = randomId(8)
+      const e: SEdge = picker.dir === 'out'
+        ? { id: eid, source: from.id, target: id, item: picker.item }
+        : { id: eid, source: id, target: from.id, item: picker.item }
+      u[`${base}/edges/${eid}`] = e
+    }
+    update(u)
+    setPicker(null)
+    setSel({ node: id })
+  }
+
+  // ---- schemas
+  const newSchema = () => {
+    const id = randomId(8)
+    update({ ['schemas/' + id]: { id, name: 'Nouveau schéma', createdAt: Date.now() } })
+    setCur(id)
+    setEditing(id)
+  }
+  const duplicate = (s: Schema) => {
+    const id = randomId(8)
+    const map = new Map<string, string>()
+    const nodes: Record<string, SNode> = {}
+    for (const n of Object.values(s.nodes ?? {})) { const nid = randomId(8); map.set(n.id, nid); nodes[nid] = { ...n, id: nid } }
+    const edges: Record<string, SEdge> = {}
+    for (const e of Object.values(s.edges ?? {})) {
+      const eid = randomId(8)
+      if (map.has(e.source) && map.has(e.target)) edges[eid] = { ...e, id: eid, source: map.get(e.source)!, target: map.get(e.target)! }
+    }
+    update({ ['schemas/' + id]: { id, name: s.name + ' (copie)', createdAt: Date.now(), nodes, edges } })
+    setCur(id)
+  }
+  const del = (s: Schema) => {
+    if (!confirm(`Supprimer « ${s.name} » pour toi et ton ami ?`)) return
+    update({ ['schemas/' + s.id]: null })
+    if (cur === s.id) setCur(schemas.find(x => x.id !== s.id)?.id ?? null)
+  }
+
+  const share = async () => {
+    try { await navigator.clipboard.writeText(location.href); setCopied(true); setTimeout(() => setCopied(false), 2000) }
+    catch { prompt('Copie ce lien et envoie-le à ton ami :', location.href) }
+  }
+
+  // drop alternate recipes that are no longer ticked: show a warning on the box
+  const unavailable = Object.values(nodesRec).filter(n => n.kind === 'machine' && n.recipe && !recipeAvailable(n.recipe, settings)).length
+
+  const ctx: Ctx = { lang, settings, sol, nodes: nodesRec, linked, requestAdd }
+  const selNode = sel.node ? nodesRec[sel.node] : undefined
+  const selEdge = sel.edge ? edgesRec[sel.edge] : undefined
+
+  return (
+    <AppCtx.Provider value={ctx}>
+      <div className="app">
+        <header className="top">
+          <div className="brand">Schémas<span>Satisfactory</span></div>
+          <label className="tier">
+            Étape
+            <select value={settings.tier} onChange={e => update({ 'settings/tier': Number(e.target.value) })}>
+              {Array.from({ length: 10 }, (_, i) => <option key={i} value={i}>{i}</option>)}
+            </select>
+          </label>
+          <button onClick={() => setShowSettings(true)}>Recettes débloquées</button>
+          <div className="spacer" />
+          <div className="people">
+            {others.map(([id, p]) => (
+              <span key={id} className="who" style={{ background: p.color }} title={`${p.name}${p.schema && state.schemas?.[p.schema] ? ' · ' + state.schemas[p.schema].name : ''}`}>
+                {p.name.slice(0, 1).toUpperCase()}
+              </span>
+            ))}
+            <span className={'dot ' + (online ? 'on' : 'off')} title={online ? 'Connecté' : 'Hors ligne'} />
+          </div>
+          <input className="me" placeholder="Ton pseudo" value={me.name} onChange={e => me.setName(e.target.value)} style={{ borderColor: me.color }} />
+          <select className="lang" value={lang} onChange={e => setLang(e.target.value as Lang)} title="Langue des noms d'objets">
+            <option value="fr">FR</option><option value="en">EN</option>
+          </select>
+          <button className="primary" onClick={share}>{copied ? 'Lien copié !' : 'Inviter mon ami'}</button>
+        </header>
+
+        <aside className="side">
+          <div className="side-head">
+            <h2>Schémas</h2>
+            <button className="small" onClick={newSchema}>+ Nouveau</button>
+          </div>
+          <ul className="schemas">
+            {schemas.map(s => {
+              const here = others.filter(([, p]) => p.schema === s.id)
+              return (
+                <li key={s.id} className={s.id === cur ? 'on' : ''} onClick={() => setCur(s.id)}>
+                  {editing === s.id ? (
+                    <input autoFocus defaultValue={s.name} onBlur={e => { update({ [`schemas/${s.id}/name`]: e.target.value || 'Sans nom' }); setEditing(null) }}
+                      onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
+                  ) : (
+                    <span className="sname" onDoubleClick={() => setEditing(s.id)} title="Double-clic pour renommer">{s.name}</span>
+                  )}
+                  {here.map(([id, p]) => <span key={id} className="mini-who" style={{ background: p.color }} title={p.name} />)}
+                  <span className="sactions">
+                    <button className="ghost small" title="Renommer" onClick={e => { e.stopPropagation(); setEditing(s.id) }}>✎</button>
+                    <button className="ghost small" title="Dupliquer" onClick={e => { e.stopPropagation(); duplicate(s) }}>⧉</button>
+                    <button className="ghost small" title="Supprimer" onClick={e => { e.stopPropagation(); del(s) }}>✕</button>
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+          <button className="primary wide" onClick={() => setPicker({})} disabled={!cur}>+ Ajouter une case</button>
+          <p className="hint">Commence par une ressource (ex. pétrole · extracteur de pétrole), puis utilise les « + » sur les cases pour enchaîner les machines.</p>
+          <p className="hint">Tirer d'une sortie vers une entrée crée aussi un lien. Suppr efface la case ou le lien sélectionné.</p>
+          {error && <p className="bad-text">Connexion à la base refusée : {error}</p>}
+          <p className="credits">{GAME.source}</p>
+        </aside>
+
+        <main className="canvas" ref={canvasRef}>
+          {unavailable > 0 && <div className="banner">{unavailable} case(s) utilisent une recette non débloquée avec les réglages actuels.</div>}
+          {cur && (
+            <ReactFlow
+              key={cur}
+              nodes={rfNodes}
+              edges={rfEdges}
+              nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
+              onNodesChange={onNodesChange}
+              onEdgesChange={onEdgesChange}
+              onConnect={onConnect}
+              isValidConnection={isValidConnection}
+              onSelectionChange={({ nodes, edges }) => setSel({ node: nodes[0]?.id, edge: nodes[0] ? undefined : edges[0]?.id })}
+              onPaneClick={() => setSel({})}
+              fitView
+              fitViewOptions={{ padding: 0.2, maxZoom: 1 }}
+              minZoom={0.1}
+              deleteKeyCode={['Delete', 'Backspace']}
+              proOptions={{ hideAttribution: true }}
+            >
+              <Background gap={24} color="#2b2f36" />
+              <Controls showInteractive={false} />
+              <MiniMap pannable zoomable nodeColor="#fa9549" maskColor="rgba(10,12,15,0.7)" />
+            </ReactFlow>
+          )}
+          {cur && Object.keys(nodesRec).length === 0 && (
+            <div className="empty-state">
+              <p>Schéma vide.</p>
+              <button className="primary" onClick={() => setPicker({})}>+ Ajouter une ressource ou une machine</button>
+            </div>
+          )}
+        </main>
+
+        <aside className="right">
+          <Inspector lang={lang} settings={settings} sol={sol} summary={summary} node={selNode} edge={selEdge}
+            patchNode={patchNode} patchEdge={patchEdge}
+            remove={() => { if (selNode) removeNodes([selNode.id]); else if (selEdge) removeEdges([selEdge.id]) }}
+            changeRecipe={id => {
+              const n = nodesRec[id]
+              const main = n.recipe ? GAME.recipes[n.recipe].out[0][0] : undefined
+              setPicker({ item: main, dir: 'in', replace: id })
+            }} />
+        </aside>
+
+        {picker && <Picker req={picker} settings={settings} lang={lang} onPick={onPick} onClose={() => setPicker(null)} />}
+        {showSettings && <SettingsModal settings={settings} lang={lang} onChange={(p, v) => update({ [p]: v })} onClose={() => setShowSettings(false)} />}
+      </div>
+    </AppCtx.Provider>
+  )
+}
