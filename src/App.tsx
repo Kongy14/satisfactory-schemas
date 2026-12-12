@@ -5,7 +5,7 @@ import {
 import '@xyflow/react/dist/style.css'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppCtx, type AddRequest, type Ctx } from './ctx'
-import { DEFAULT_SETTINGS, GAME, recipeAvailable, type GameSettings, type Lang } from './data/game'
+import { DEFAULT_SETTINGS, GAME, fmt, itemName, recipeAvailable, type GameSettings, type Lang } from './data/game'
 import { solve, summarize } from './model/solver'
 import { computeLinks, key, outputName, sourcesFor } from './model/links'
 import { oilLineExample } from './model/examples'
@@ -15,6 +15,8 @@ import { nodeTypes, type FNode } from './components/nodes'
 import { edgeTypes, type FEdge } from './components/FlowEdge'
 import { Picker, type Choice, type LinkOption, type PickRequest } from './components/Picker'
 import { Overview, OverviewPanel } from './components/Overview'
+import { ProduceModal } from './components/ProduceModal'
+import { planToBoxes, type Plan, type Target } from './model/planner'
 import { Inspector } from './components/Inspector'
 import { SettingsModal } from './components/SettingsModal'
 
@@ -52,6 +54,7 @@ function Main() {
   const [editing, setEditing] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const [overview, setOverview] = useState(false)
+  const [produce, setProduce] = useState(false)
   const [focus, setFocus] = useState<string | null>(null)
   const rf = useReactFlow()
   const canvasRef = useRef<HTMLDivElement>(null)
@@ -390,6 +393,36 @@ function Main() {
     nodeName: outputName(state.schemas?.[l.schema]?.nodes?.[l.node], state.schemas?.[l.schema]),
   })), [links, state.schemas, cur])
 
+  const createFromPlan = (p: Plan, targets: Target[], lnk: Record<string, { schema: string; node: string }>, where: 'here' | 'new') => {
+    const wanted = targets.filter(t => t.rate > 0)
+    const title = wanted.map(t => `${itemName(t.item, lang)} ${fmt(t.rate)}/min`).join(' + ')
+    if (where === 'new' || !cur) {
+      const id = randomId(8)
+      const b = planToBoxes(p, wanted, () => randomId(8), { x: 0, y: 0 }, lnk, wanted.length === 1 ? itemName(wanted[0].item, lang) : 'Production')
+      update({ ['schemas/' + id]: { id, name: title, createdAt: Date.now(), nodes: b.nodes, edges: b.edges } })
+      setOverview(false)
+      setCur(id)
+    } else {
+      // a box cannot take from its own schema through a link: keep it as a plain Arrivée
+      for (const [it, l] of Object.entries(lnk)) if (l.schema === cur) delete lnk[it]
+      const ns = Object.values(nodesRec)
+      const origin = ns.length ? { x: Math.min(...ns.map(n => n.x)), y: Math.max(...ns.map(n => n.y)) + 400 } : { x: 0, y: 0 }
+      const b = planToBoxes(p, wanted, () => randomId(8), origin, lnk, wanted.length === 1 ? itemName(wanted[0].item, lang) : 'Production')
+      const u: Record<string, unknown> = {}
+      for (const n of Object.values(b.nodes)) u[`${base}/nodes/${n.id}`] = n
+      for (const e of Object.values(b.edges)) u[`${base}/edges/${e.id}`] = e
+      update(u)
+      setOverview(false)
+      setTimeout(() => rf.fitView({ nodes: Object.keys(b.nodes).map(id => ({ id })), padding: 0.15, duration: 300 }), 300)
+    }
+    setProduce(false)
+  }
+  const produceSources = useCallback((item: string) => sourcesFor(links, state.schemas ?? {}, item, null).map(l => ({
+    ...l,
+    schemaName: state.schemas?.[l.schema]?.name ?? '?',
+    nodeName: outputName(state.schemas?.[l.schema]?.nodes?.[l.node], state.schemas?.[l.schema]),
+  })), [links, state.schemas])
+
   const share = async () => {
     try { await navigator.clipboard.writeText(location.href); setCopied(true); setTimeout(() => setCopied(false), 2000) }
     catch { prompt('Copie ce lien et envoie-le à ton ami :', location.href) }
@@ -459,11 +492,12 @@ function Main() {
               )
             })}
           </ul>
-          <button className="primary wide" onClick={() => setPicker({})} disabled={!cur || overview}>+ Ajouter une case</button>
+          <button className="primary wide" onClick={() => setProduce(true)}>Je veux produire…</button>
+          <button className="wide" onClick={() => setPicker({})} disabled={!cur || overview}>+ Ajouter une case</button>
           {clip && clip.nodes.length > 0 && (
             <button className="wide" onClick={paste} title="Ctrl+V">Coller {clip.nodes.length} case{clip.nodes.length > 1 ? 's' : ''}</button>
           )}
-          <p className="hint">Commence par une ressource (ex. pétrole · extracteur de pétrole), puis utilise les « + » sur les cases pour enchaîner les machines.</p>
+          <p className="hint">« Je veux produire… » calcule toute la chaîne à partir du produit voulu. Sinon, commence par une ressource puis utilise les « + » sur les cases pour enchaîner les machines.</p>
           <p className="hint">Tirer d'une sortie vers une entrée crée aussi un lien. Suppr efface la case ou le lien sélectionné.</p>
           <p className="hint">Pour prendre un produit fabriqué dans un autre schéma : ajoute une Arrivée et choisis « D'un autre schéma ».</p>
           <p className="hint">Ctrl+C / Ctrl+V copie et colle des cases, aussi d'un schéma à l'autre. Maj+clic ou Maj+glisser pour en sélectionner plusieurs.</p>
@@ -507,6 +541,7 @@ function Main() {
             <div className="empty-state">
               <p>Schéma vide.</p>
               <button className="primary" onClick={() => setPicker({})}>+ Ajouter une ressource ou une machine</button>
+              <button onClick={() => setProduce(true)}>Je veux produire… (calcule la chaîne à partir du produit voulu)</button>
               <button onClick={loadExample}>Charger l'exemple : ligne de pétrole (étape 5+)</button>
             </div>
           )}
@@ -526,6 +561,7 @@ function Main() {
         </aside>
 
         {picker && <Picker req={picker} settings={settings} lang={lang} onPick={onPick} onClose={() => setPicker(null)} linkOptions={linkOptions} />}
+        {produce && <ProduceModal settings={settings} lang={lang} sources={produceSources} onCreate={createFromPlan} onClose={() => setProduce(false)} />}
         {showSettings && <SettingsModal settings={settings} lang={lang} onChange={(p, v) => update({ [p]: v })} onClose={() => setShowSettings(false)} />}
       </div>
     </AppCtx.Provider>

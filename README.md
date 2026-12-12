@@ -19,6 +19,11 @@ Site : https://kongy14.github.io/satisfactory-schemas/
 - **Flèches** : débit réel et tapis ou tuyau nécessaire (rouge si ça dépasse ce qui est débloqué).
   Cliquer sur une flèche permet de fixer son débit, sinon le produit est partagé selon ce que chaque machine peut consommer.
 - **Copier / coller** : Ctrl+C / Ctrl+V (Cmd sur Mac) sur une ou plusieurs cases (Maj+clic ou Maj+glisser pour en sélectionner plusieurs). Les liens entre elles suivent, et on peut coller dans un autre schéma.
+- **Je veux produire…** : choisir un ou plusieurs produits et leur débit (ex. placage intelligent, 5/min). Le site calcule toute la chaîne
+  jusqu'aux ressources : ce qu'il faut à l'entrée (avec le nombre de foreuses ou d'extracteurs à prévoir), les machines de chaque étape
+  avec leur horloge, l'électricité et les sous-produits en trop. Pour chaque étape on peut changer de recette (parmi celles débloquées)
+  ou cocher « je l'ai déjà » pour arrêter la chaîne à ce produit ; s'il sort d'un autre schéma, l'arrivée y est reliée directement.
+  « Créer un nouveau schéma » ou « Ajouter à ce schéma » pose ensuite toutes les cases et les liens.
 - **Relier des schémas** : faire par exemple un schéma Cuivre, Fer et Pétrole séparés, puis prendre dans l'un ce que fabrique l'autre.
   Dans le schéma Cuivre, mettre une **Sortie** au bout de la ligne (et lui donner un nom). Dans le schéma Pétrole, ajouter une **Arrivée**
   et choisir « D'un autre schéma » : schéma, sortie, produit et débit voulu. Le « + » à gauche d'une machine propose aussi directement

@@ -9,7 +9,7 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "data": "python3 scripts/build_data.py",
-    "test": "tsx tests/solver.test.ts && tsx tests/links.test.ts"
+    "test": "tsx tests/solver.test.ts && tsx tests/links.test.ts && tsx tests/planner.test.ts"
   },
   "dependencies": {
     "@xyflow/react": "^13.1.0",
