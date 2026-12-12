@@ -66,14 +66,22 @@ export function recipeName(id: string, lang: Lang): string {
   return r ? r[lang] : id
 }
 
-const WIKI = 'https://satisfactory.wiki.gg/wiki/Special:FilePath/'
+const WIKI = 'https://satisfactory.wiki.gg/images/'
+/** 64 px thumbnail on the wiki; `path` is "a/ab/File_name.png". */
+function wikiThumb(path: string): string {
+  const file = path.split('/').pop()!
+  return `${WIKI}thumb/${path.split('/').map(encodeURIComponent).join('/')}/64px-${encodeURIComponent(file)}`
+}
+export function wikiFull(thumbUrl: string): string {
+  return thumbUrl.replace('/thumb/', '/').replace(/\/64px-[^/]+$/, '')
+}
 export function itemIcon(id: string): string | null {
   const it = GAME.items[id]
-  return it ? WIKI + encodeURIComponent(it.icon) : null
+  return it ? wikiThumb(it.icon) : null
 }
 export function buildingIcon(id: string): string | null {
   const b = GAME.buildings[id]
-  return b ? WIKI + encodeURIComponent(b.icon) : null
+  return b ? wikiThumb(b.icon) : null
 }
 
 export function buildingAvailable(id: string, s: GameSettings): boolean {

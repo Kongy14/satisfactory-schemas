@@ -19,8 +19,15 @@ S, R, B, I = d["schematics"], d["recipes"], d["buildings"], d["items"]
 MILESTONE_TYPES = ("EST_Milestone", "EST_Tutorial")
 
 
+ICON_FIX = json.load(open(os.path.join(HERE, "icon_names.json"), encoding="utf-8"))
+
+
 def icon(name):
-    return name.replace(" ", "_") + ".png"
+    """Path of the image on the wiki (MediaWiki stores files under md5-based folders)."""
+    import hashlib
+    f = ICON_FIX.get(name, name).replace(" ", "_") + ".png"
+    h = hashlib.md5(f.encode("utf-8")).hexdigest()
+    return f"{h[0]}/{h[:2]}/{f}"
 
 
 def unlockers(recipe_id):
