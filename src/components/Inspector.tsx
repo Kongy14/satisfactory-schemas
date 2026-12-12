@@ -104,7 +104,7 @@ export function Inspector(p: Props) {
             <em>/min</em>
           </span>
         </label>
-        <p className="hint">Vide : le produit est partagé à parts égales entre les liens qui partent de la même sortie.</p>
+        <p className="hint">Vide : le produit est partagé selon ce que chaque machine peut consommer. Remplis-le pour imposer un débit sur ce lien.</p>
         <button className="danger" onClick={p.remove}>Supprimer le lien</button>
       </div>
     )

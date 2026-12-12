@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppCtx, type AddRequest, type Ctx } from './ctx'
 import { DEFAULT_SETTINGS, GAME, recipeAvailable, type GameSettings, type Lang } from './data/game'
 import { solve, summarize } from './model/solver'
+import { oilLineExample } from './model/examples'
 import type { SEdge, SNode, Schema } from './model/types'
 import { randomId, roomFromUrl, useIdentity, useRoom } from './store/useRoom'
 import { nodeTypes, type FNode } from './components/nodes'
@@ -199,7 +200,7 @@ function Main() {
     const from = picker.from ? nodesRec[picker.from] : undefined
     if (from) {
       const siblings = Object.values(edgesRec).filter(e => picker.dir === 'out' ? e.source === from.id : e.target === from.id).length
-      pos = { x: from.x + (picker.dir === 'out' ? 540 : -540), y: from.y + siblings * 140 }
+      pos = { x: from.x + (picker.dir === 'out' ? 620 : -620), y: from.y + siblings * 140 }
     }
     let n: SNode
     switch (choice.type) {
@@ -246,6 +247,16 @@ function Main() {
     if (!confirm(`Supprimer « ${s.name} » pour toi et ton ami ?`)) return
     update({ ['schemas/' + s.id]: null })
     if (cur === s.id) setCur(schemas.find(x => x.id !== s.id)?.id ?? null)
+  }
+
+  const loadExample = () => {
+    if (!cur) return
+    const ex = oilLineExample(() => randomId(8))
+    const u: Record<string, unknown> = { [`${base}/nodes`]: ex.nodes, [`${base}/edges`]: ex.edges }
+    for (const a of ex.alts) u['settings/alts/' + a] = true
+    if (settings.tier < 5) u['settings/tier'] = 5
+    update(u)
+    setTimeout(() => rf.fitView({ padding: 0.15 }), 150)
   }
 
   const share = async () => {
@@ -351,6 +362,7 @@ function Main() {
             <div className="empty-state">
               <p>Schéma vide.</p>
               <button className="primary" onClick={() => setPicker({})}>+ Ajouter une ressource ou une machine</button>
+              <button onClick={loadExample}>Charger l'exemple : ligne de pétrole (étape 5+)</button>
             </div>
           )}
         </main>

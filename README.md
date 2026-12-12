@@ -17,7 +17,8 @@ Site : https://kongy14.github.io/satisfactory-schemas/
 - **Ajusté à ce qui arrive** (par défaut) : la case calcule le nombre de machines pour tout consommer.
   **Nombre fixé** : on impose N machines à X %, et le site signale ce qui manque.
 - **Flèches** : débit réel et tapis ou tuyau nécessaire (rouge si ça dépasse ce qui est débloqué).
-  Cliquer sur une flèche permet de fixer son débit, sinon le produit est partagé selon les besoins.
+  Cliquer sur une flèche permet de fixer son débit, sinon le produit est partagé selon ce que chaque machine peut consommer.
+- **Exemple** : dans un schéma vide, « Charger l'exemple » pose une ligne de pétrole complète.
 - **Inviter mon ami** copie le lien de la partie. Tout ce qui est fait se synchronise en direct.
 
 Un lien de partie ressemble à `…/#partie=xxxxxxxxxxxx`. Garder ce lien : c'est lui qui donne accès à la partie.
