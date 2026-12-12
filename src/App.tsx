@@ -18,6 +18,14 @@ import { SettingsModal } from './components/SettingsModal'
 
 const ROOM = roomFromUrl()
 
+interface Clip { nodes: SNode[]; edges: SEdge[]; from: string }
+function readClip(): Clip | null {
+  try {
+    const c = JSON.parse(localStorage.getItem('clipboard') || 'null')
+    return c && Array.isArray(c.nodes) ? c : null
+  } catch { return null }
+}
+
 function normSettings(s?: Partial<GameSettings>): GameSettings {
   return { tier: s?.tier ?? DEFAULT_SETTINGS.tier, alts: s?.alts ?? {}, mam: s?.mam ?? {} }
 }
@@ -37,7 +45,8 @@ function Main() {
   const [cur, setCur] = useState<string | null>(() => localStorage.getItem('cur:' + ROOM))
   const [picker, setPicker] = useState<PickRequest | null>(null)
   const [showSettings, setShowSettings] = useState(false)
-  const [sel, setSel] = useState<{ node?: string; edge?: string }>({})
+  const [sel, setSel] = useState<{ nodes?: string[]; edge?: string }>({})
+  const [clip, setClip] = useState<Clip | null>(() => readClip())
   const [editing, setEditing] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const rf = useReactFlow()
@@ -49,6 +58,7 @@ function Main() {
   const schema: Schema | undefined = cur ? state.schemas?.[cur] : undefined
   const nodesRec = useMemo(() => schema?.nodes ?? {}, [schema])
   const edgesRec = useMemo(() => schema?.edges ?? {}, [schema])
+  const selIds = useMemo(() => (sel.nodes ?? []).filter(id => nodesRec[id]), [sel.nodes, nodesRec])
 
   // first visit: shared settings and a first schema
   useEffect(() => {
@@ -220,7 +230,7 @@ function Main() {
     }
     update(u)
     setPicker(null)
-    setSel({ node: id })
+    setSel({ nodes: [id] })
   }
 
   // ---- schemas
@@ -249,6 +259,59 @@ function Main() {
     if (cur === s.id) setCur(schemas.find(x => x.id !== s.id)?.id ?? null)
   }
 
+  // ---- copy / paste (kept in localStorage: works between schemas and tabs)
+  const copySelection = useCallback(() => {
+    const ids = new Set(selIds)
+    if (!ids.size) return
+    const c: Clip = {
+      nodes: [...ids].map(id => nodesRec[id]),
+      edges: Object.values(edgesRec).filter(e => ids.has(e.source) && ids.has(e.target)),
+      from: cur ?? '',
+    }
+    try { localStorage.setItem('clipboard', JSON.stringify(c)) } catch { /* quota */ }
+    setClip(c)
+  }, [selIds, nodesRec, edgesRec, cur])
+
+  const paste = useCallback(() => {
+    const c = readClip() ?? clip
+    if (!c || !c.nodes.length || !cur) return
+    const minX = Math.min(...c.nodes.map(n => n.x))
+    const minY = Math.min(...c.nodes.map(n => n.y))
+    const at = c.from === cur ? { x: minX + 80, y: minY + 80 } : centerPos()
+    const map = new Map<string, string>()
+    const u: Record<string, unknown> = {}
+    for (const n of c.nodes) {
+      const id = randomId(8)
+      map.set(n.id, id)
+      u[`${base}/nodes/${id}`] = { ...n, id, x: Math.round(at.x + n.x - minX), y: Math.round(at.y + n.y - minY) }
+    }
+    for (const e of c.edges) {
+      const id = randomId(8)
+      u[`${base}/edges/${id}`] = { ...e, id, source: map.get(e.source), target: map.get(e.target) }
+    }
+    update(u)
+    // next paste of the same copy lands a bit further
+    const moved: Clip = { ...c, from: cur, nodes: c.nodes.map(n => ({ ...n, x: n.x + 80, y: n.y + 80 })) }
+    try { localStorage.setItem('clipboard', JSON.stringify(moved)) } catch { /* quota */ }
+    setClip(moved)
+    setSel({ nodes: [...map.values()] })
+  }, [clip, cur, base, update]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement
+      if (t.closest('input, textarea, select, [contenteditable]')) return
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+      const k = e.key.toLowerCase()
+      if (k === 'c' && selIds.length) { e.preventDefault(); copySelection() }
+      if (k === 'v') { e.preventDefault(); paste() }
+    }
+    const onStorage = (e: StorageEvent) => { if (e.key === 'clipboard') setClip(readClip()) }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('storage', onStorage)
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('storage', onStorage) }
+  }, [selIds, copySelection, paste])
+
   const loadExample = () => {
     if (!cur) return
     const ex = oilLineExample(() => randomId(8))
@@ -268,7 +331,7 @@ function Main() {
   const unavailable = Object.values(nodesRec).filter(n => n.kind === 'machine' && n.recipe && !recipeAvailable(n.recipe, settings)).length
 
   const ctx: Ctx = { lang, settings, sol, nodes: nodesRec, linked, requestAdd }
-  const selNode = sel.node ? nodesRec[sel.node] : undefined
+  const selNode = selIds.length === 1 ? nodesRec[selIds[0]] : undefined
   const selEdge = sel.edge ? edgesRec[sel.edge] : undefined
 
   return (
@@ -326,8 +389,12 @@ function Main() {
             })}
           </ul>
           <button className="primary wide" onClick={() => setPicker({})} disabled={!cur}>+ Ajouter une case</button>
+          {clip && clip.nodes.length > 0 && (
+            <button className="wide" onClick={paste} title="Ctrl+V">Coller {clip.nodes.length} case{clip.nodes.length > 1 ? 's' : ''}</button>
+          )}
           <p className="hint">Commence par une ressource (ex. pétrole · extracteur de pétrole), puis utilise les « + » sur les cases pour enchaîner les machines.</p>
           <p className="hint">Tirer d'une sortie vers une entrée crée aussi un lien. Suppr efface la case ou le lien sélectionné.</p>
+          <p className="hint">Ctrl+C / Ctrl+V copie et colle des cases, aussi d'un schéma à l'autre. Maj+clic ou Maj+glisser pour en sélectionner plusieurs.</p>
           {error && <p className="bad-text">Connexion à la base refusée : {error}</p>}
           <p className="credits">{GAME.source}</p>
         </aside>
@@ -345,12 +412,14 @@ function Main() {
               onEdgesChange={onEdgesChange}
               onConnect={onConnect}
               isValidConnection={isValidConnection}
-              onSelectionChange={({ nodes, edges }) => setSel({ node: nodes[0]?.id, edge: nodes[0] ? undefined : edges[0]?.id })}
+              onSelectionChange={({ nodes, edges }) => setSel({ nodes: nodes.map(n => n.id), edge: nodes.length ? undefined : edges[0]?.id })}
               onPaneClick={() => setSel({})}
               fitView
               fitViewOptions={{ padding: 0.2, maxZoom: 1 }}
               minZoom={0.1}
               deleteKeyCode={['Delete', 'Backspace']}
+              multiSelectionKeyCode={['Shift', 'Control', 'Meta']}
+              selectionKeyCode="Shift"
               proOptions={{ hideAttribution: true }}
             >
               <Background gap={24} color="#2b2f36" />
@@ -370,7 +439,9 @@ function Main() {
         <aside className="right">
           <Inspector lang={lang} settings={settings} sol={sol} summary={summary} node={selNode} edge={selEdge}
             patchNode={patchNode} patchEdge={patchEdge}
-            remove={() => { if (selNode) removeNodes([selNode.id]); else if (selEdge) removeEdges([selEdge.id]) }}
+            multi={selIds.length > 1 ? selIds.length : 0}
+            copy={copySelection}
+            remove={() => { if (selIds.length) removeNodes(selIds); else if (selEdge) removeEdges([selEdge.id]) }}
             changeRecipe={id => {
               const n = nodesRec[id]
               const main = n.recipe ? GAME.recipes[n.recipe].out[0][0] : undefined

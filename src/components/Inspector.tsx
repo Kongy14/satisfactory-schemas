@@ -16,6 +16,9 @@ interface Props {
   patchNode: (id: string, p: Partial<SNode>) => void
   patchEdge: (id: string, p: Partial<SEdge>) => void
   remove: () => void
+  copy: () => void
+  /** number of selected boxes when more than one */
+  multi: number
   changeRecipe: (nodeId: string) => void
 }
 
@@ -109,6 +112,16 @@ export function Inspector(p: Props) {
       </div>
     )
   }
+  if (p.multi > 1) {
+    return (
+      <div className="inspector">
+        <h3>{p.multi} cases sélectionnées</h3>
+        <button onClick={p.copy}>Copier (Ctrl+C)</button>
+        <p className="hint">Les liens entre ces cases sont copiés avec elles. Colle avec Ctrl+V, ici ou dans un autre schéma.</p>
+        <button className="danger" onClick={p.remove}>Supprimer ces cases</button>
+      </div>
+    )
+  }
   if (!n) return <SummaryPanel summary={p.summary} lang={lang} />
   const r = sol.nodes[n.id]
   const patch = (q: Partial<SNode>) => p.patchNode(n.id, q)
@@ -189,7 +202,10 @@ export function Inspector(p: Props) {
         </div>
       )}
       <label className="field"><span>Note</span><textarea rows={3} value={n.note ?? ''} onChange={ev => patch({ note: ev.target.value })} placeholder="ex. à côté du puits nord" /></label>
-      <button className="danger" onClick={p.remove}>Supprimer cette case</button>
+      <div className="btns">
+        <button onClick={p.copy}>Copier (Ctrl+C)</button>
+        <button className="danger" onClick={p.remove}>Supprimer cette case</button>
+      </div>
     </div>
   )
 }

@@ -32,6 +32,8 @@ button.ghost:hover { color: var(--text); border-color: var(--line); }
 button.small { padding: 2px 8px; font-size: 12px; }
 button.danger { background: transparent; border-color: #5a2a2a; color: var(--bad); margin-top: 12px; }
 button.wide { width: 100%; }
+.btns { display: flex; gap: 8px; align-items: center; }
+.btns button.danger { margin-top: 0; }
 input, select, textarea {
   background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;
 }

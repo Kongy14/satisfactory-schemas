@@ -18,6 +18,7 @@ Site : https://kongy14.github.io/satisfactory-schemas/
   **Nombre fixé** : on impose N machines à X %, et le site signale ce qui manque.
 - **Flèches** : débit réel et tapis ou tuyau nécessaire (rouge si ça dépasse ce qui est débloqué).
   Cliquer sur une flèche permet de fixer son débit, sinon le produit est partagé selon ce que chaque machine peut consommer.
+- **Copier / coller** : Ctrl+C / Ctrl+V (Cmd sur Mac) sur une ou plusieurs cases (Maj+clic ou Maj+glisser pour en sélectionner plusieurs). Les liens entre elles suivent, et on peut coller dans un autre schéma.
 - **Exemple** : dans un schéma vide, « Charger l'exemple » pose une ligne de pétrole complète.
 - **Inviter mon ami** copie le lien de la partie. Tout ce qui est fait se synchronise en direct.
 
